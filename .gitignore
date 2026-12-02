@@ -9,6 +9,7 @@ Thumbs.db
 # 秘密情報（絶対に公開しない）
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 
@@ -16,6 +17,9 @@ Thumbs.db
 node_modules/
 dist/
 build/
+.svelte-kit/
+.nuxt/
+.output/
 __pycache__/
 *.pyc
 .venv/

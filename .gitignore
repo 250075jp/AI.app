@@ -1,0 +1,28 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# エディタ
+.vscode/
+.idea/
+
+# 秘密情報（絶対に公開しない）
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# 依存・ビルド成果物
+node_modules/
+dist/
+build/
+.svelte-kit/
+.nuxt/
+.output/
+__pycache__/
+*.pyc
+.venv/
+
+# ログ
+*.log

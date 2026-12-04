@@ -26,3 +26,19 @@ __pycache__/
 
 # ログ
 *.log
+
+# SQLite ローカルDB（各開発者の手元データのためコミットしない）
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+!data/.gitkeep

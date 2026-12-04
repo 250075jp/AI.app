@@ -27,7 +27,7 @@ async function onTranslate() {
     cached.value = res.cached
   }
   catch (e: any) {
-    error.value = e?.data?.statusMessage || '翻訳に失敗しました'
+    error.value = e?.data?.message || e?.data?.statusMessage || '翻訳に失敗しました'
   }
   finally {
     loading.value = false

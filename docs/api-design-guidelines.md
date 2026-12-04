@@ -1,6 +1,6 @@
 # API 設計・実装規約
 
-> **ステータス**：チームレビュー用 提案案（2026-12-03 / 作成：水戸・BE責任）  
+> **ステータス**：チームレビュー反映版（2026-12-04 更新 / 作成：水戸・BE責任）  
 > **対象プロジェクト**：多言語対応「学内SNS」（単一 Nuxt 4 プロジェクト：Phase 1 翻訳機能 → Phase 2 学内SNS、`localhost` 完結）  
 > **目的**：チーム合意後に本リポジトリの正本規約として運用する（必要に応じて随時改訂）
 
@@ -57,10 +57,12 @@ AI.app/
 │   │   └── schema.ts                     # SQLite テーブル定義
 │   └── utils/                            # サーバー共通ヘルパー（認証・Zod 検証など）
 │       └── validation.ts
-├── data/                                 # ローカル SQLite ファイル置き場（Git 除外）
-│   └── .gitkeep
+├── data/                                 # ローカル SQLite ファイル置き場（*.db は Git 除外）
+│   └── .gitkeep                          # 空ディレクトリ保持用（初回 pnpm db:push 失敗防止のため必須）
 ├── drizzle.config.ts                     # Drizzle Kit 設定
 ├── nuxt.config.ts
+├── pnpm-workspace.yaml                   # pnpm 11 以降のビルドスクリプト許可設定（esbuild / protobufjs）
+├── README.md                             # 初回セットアップ手順（pnpm 導入・.env 作成・db:push・dev）
 └── .env.example                          # 環境変数テンプレート（実値の .env は Git 除外）
 ```
 
@@ -178,8 +180,7 @@ throw createError({
 ```
 
 > **既存 FE（PR #16 `app/app.vue`）との整合について**  
-> 現在の `app/app.vue` は `e?.data?.statusMessage || '翻訳に失敗しました'` を参照しています。  
-> PR #16（または Issue #6）で FE 側の読み取りを以下のように 1 行だけ広げてもらうことで、日本語メッセージが安全に表示され、かつ後方互換も保てます。
+> PR #16（コミット `5c22648`）にて、`app/app.vue` のエラー読み取りは以下の統一形式へ更新済みです。今後追加する画面・Composable でも同じ書き方に揃えます。
 >
 > ```ts
 > // FE 側（推奨の統一書き方）
@@ -203,7 +204,7 @@ throw createError({
 ### セキュリティルール（情報漏洩の絶対禁止）
 - **API キー・スタックトレース・SQL 文・外部 SDK の生エラー文言をクライアントへ絶対に返さない。**
 - `catch (err)` した生のエラー詳細は `console.error('[translate]', err)` のようにサーバーログにのみ出し、`createError` の `message` には安全な日本語の定型文を返す。
-- `GEMINI_API_KEY` などの秘密情報は `nuxt.config.ts` の `runtimeConfig`（サーバー専用）にのみ置き、**`runtimeConfig.public` には絶対に置かない**。
+- `NUXT_GEMINI_API_KEY` などの秘密情報は `nuxt.config.ts` の `runtimeConfig`（サーバー専用）に空文字で定義し、実行時に環境変数で自動上書きする。**`runtimeConfig.public` には絶対に置かず、`runtimeConfig` に `process.env.*` を直書きしてビルド成果物（`.output/`）へ秘密鍵を埋め込まない**。
 
 ---
 
@@ -243,7 +244,7 @@ throw createError({
 - **採用モデル（2026年12月時点の公式安定版）**：
   - 通常のテキスト翻訳（高速・低コスト）：**`gemini-3.5-flash-lite`**（廃止された `gemini-2.5-flash` の後継安定版、**既定モデルとして採用確定**）
   - 高精度・マルチモーダル（Phase 2 余力のプリント写真解析等）：**`gemini-3.8-flash`**（現行安定版 Flash）または最新推奨の **`gemini-4-hydrogen`**
-  - モデル名はコードに直書きせず、環境変数 `GEMINI_MODEL`（`runtimeConfig.geminiModel`）経由で切り替えられるようにする。
+  - モデル名はコードに直書きせず、環境変数 `NUXT_GEMINI_MODEL`（`runtimeConfig.geminiModel`）経由で切り替えられるようにする。
 - **禁止パラメータの注意**：`gemini-3.5-flash-lite` / `gemini-3.6-flash` / `gemini-3.8-flash` では旧サンプリングパラメータ（`temperature`, `topP`, `topK`）が非推奨・エラー対象となるため、`config` には指定しない。
 
 ### 共通インターフェース（Adapter / Strategy パターン）
@@ -251,8 +252,9 @@ throw createError({
 
 ### DB キャッシュのキー設計方針
 - **正規化**：翻訳前に `sourceText.replace(/\r\n/g, '\n').trim()` で改行コードと前後空白を統一し、OS 違いによるキャッシュミスを防ぐ。
-- **キー生成**：正規化済み原文を Node 標準 `crypto.createHash('sha256')` でハッシュ化した `sourceHash`（64文字固定）と、`targetLang`（言語コード）の組に **複合一意制約 `UNIQUE(source_hash, target_lang)`** を張る。
+- **キー生成**：正規化済み原文を Node 標準 `crypto.createHash('sha256')` でハッシュ化した `sourceHash`（64文字固定）、`targetLang`（言語コード）、`model`（使用モデル名）の 3 列に **複合一意制約 `UNIQUE(source_hash, target_lang, model)`** を張る。
   - 長文（最大2000文字）に直接インデックスを張るより軽量・高速。
+  - **モデル切替時の仕様**：検索条件と一意キーに `model` を含めることで、環境変数 `NUXT_GEMINI_MODEL` で使用するモデルを切り替えた際、古いモデルの訳が返らず新しいモデルで再翻訳・キャッシュ保存される。
 - **同時リクエスト対策**：保存時は `onConflictDoNothing()` を使い、同じ文章が同時に翻訳要求されても一意制約違反で 500 エラーにならないようにする。
 
 ### プロンプトインジェクション対策
@@ -279,7 +281,7 @@ export const SUPPORTED_LANGUAGES = [
   { code: 'ja', label: '日本語', promptName: 'Japanese' },
 ] as const
 
-export const SUPPORTED_LANG_CODES = ['en', 'zh', 'vi', 'ko', 'ja'] as const
+export const SUPPORTED_LANG_CODES = SUPPORTED_LANGUAGES.map(l => l.code)
 export type SupportedLang = (typeof SUPPORTED_LANG_CODES)[number]
 
 export const MAX_TRANSLATE_TEXT_LENGTH = 2000
@@ -323,16 +325,17 @@ export const translationCaches = sqliteTable(
     id: integer('id').primaryKey({ autoIncrement: true }),
     sourceHash: text('source_hash').notNull(),
     targetLang: text('target_lang').notNull(),
-    translatedText: text('translated_text').notNull(),
     model: text('model').notNull(),
+    translatedText: text('translated_text').notNull(),
     createdAt: text('created_at')
       .notNull()
       .$defaultFn(() => new Date().toISOString()),
   },
   table => [
-    uniqueIndex('translation_caches_source_hash_target_lang_idx').on(
+    uniqueIndex('translation_caches_source_hash_target_lang_model_idx').on(
       table.sourceHash,
       table.targetLang,
+      table.model,
     ),
   ],
 )
@@ -349,12 +352,14 @@ import * as schema from './schema'
 let dbInstance: LibSQLDatabase<typeof schema> | null = null
 
 export function useDb() {
-  if (dbInstance) return dbInstance
+  if (dbInstance) {
+    return dbInstance
+  }
 
   const config = useRuntimeConfig()
-  const dbUrl = config.databaseUrl || 'file:./data/local.db'
+  const dbUrl = config.databaseUrl || 'file:./data/app.db'
 
-  if (dbUrl.startsWith('file:')) {
+  if (dbUrl.startsWith('file:') && dbUrl !== 'file::memory:') {
     const filePath = dbUrl.slice('file:'.length)
     mkdirSync(dirname(filePath), { recursive: true })
   }
@@ -384,6 +389,7 @@ export interface TranslateResult {
 }
 
 export interface AiTranslationProvider {
+  readonly model: string
   translate(params: TranslateParams): Promise<TranslateResult>
 }
 ```
@@ -404,7 +410,7 @@ const LANG_PROMPT_NAME_MAP = Object.fromEntries(
 
 export class GeminiTranslationProvider implements AiTranslationProvider {
   private readonly ai: GoogleGenAI
-  private readonly model: string
+  readonly model: string
 
   constructor(apiKey: string, model: string) {
     this.ai = new GoogleGenAI({ apiKey })
@@ -458,7 +464,11 @@ import { useDb } from '../db'
 import { translationCaches } from '../db/schema'
 
 export const translationCacheRepository = {
-  async findByHashAndLang(sourceHash: string, targetLang: SupportedLang) {
+  async find(params: {
+    sourceHash: string
+    targetLang: SupportedLang
+    model: string
+  }) {
     const db = useDb()
     const rows = await db
       .select({
@@ -467,8 +477,9 @@ export const translationCacheRepository = {
       .from(translationCaches)
       .where(
         and(
-          eq(translationCaches.sourceHash, sourceHash),
-          eq(translationCaches.targetLang, targetLang),
+          eq(translationCaches.sourceHash, params.sourceHash),
+          eq(translationCaches.targetLang, params.targetLang),
+          eq(translationCaches.model, params.model),
         ),
       )
       .limit(1)
@@ -479,8 +490,8 @@ export const translationCacheRepository = {
   async save(params: {
     sourceHash: string
     targetLang: SupportedLang
-    translatedText: string
     model: string
+    translatedText: string
   }) {
     const db = useDb()
     await db
@@ -509,12 +520,14 @@ export async function translateText(
   provider?: AiTranslationProvider,
 ): Promise<TranslateResponse> {
   const sourceHash = hashSourceText(input.text)
+  const activeModel = provider?.model ?? useRuntimeConfig().geminiModel
 
-  // 1. DB キャッシュを確認
-  const cached = await translationCacheRepository.findByHashAndLang(
+  // 1. DB キャッシュを確認（使用モデルごとに分離）
+  const cached = await translationCacheRepository.find({
     sourceHash,
-    input.lang,
-  )
+    targetLang: input.lang,
+    model: activeModel,
+  })
   if (cached) {
     return { translation: cached.translatedText, cached: true }
   }
@@ -543,8 +556,8 @@ export async function translateText(
     await translationCacheRepository.save({
       sourceHash,
       targetLang: input.lang,
-      translatedText: result.translatedText,
       model: result.model,
+      translatedText: result.translatedText,
     })
   }
   catch (err) {
@@ -571,7 +584,7 @@ export default defineEventHandler(async (event) => {
 
 ---
 
-## 8. 初期セットアップ（Issue #4 / PR #16）で BE 側が追加するパッケージ・設定案
+## 8. 初期セットアップ（Issue #4 / PR #16）のパッケージ・設定
 
 ### パッケージマネージャ規約（`pnpm` に統一）
 
@@ -588,42 +601,60 @@ export default defineEventHandler(async (event) => {
 | `dependencies` | `zod` | 入力バリデーション＋型定義（SSoT） |
 | `devDependencies` | `drizzle-kit` | スキーマ反映（`drizzle-kit push` / `generate`）および Studio GUI |
 | `devDependencies` | `dotenv` | `drizzle.config.ts` から `.env` を読み込むため（`drizzle-kit` は標準で `.env` を読まない） |
+| `devDependencies` | `vue-tsc` | `pnpm typecheck`（`nuxt typecheck`）の実行に必要 |
+| `devDependencies` | `typescript`（`^6`） | `pnpm typecheck` の実行に必要（`@volar/typescript` との peer 依存競合を避けるため `<7` の `^6` 系を指定） |
 
 ```bash
 # パッケージ導入コマンド（pnpm）
 pnpm add @google/genai drizzle-orm @libsql/client zod
-pnpm add -D drizzle-kit dotenv
+pnpm add -D drizzle-kit dotenv vue-tsc "typescript@^6"
 ```
 
 #### SQLite ドライバ選定の比較と採用根拠
 
 | 観点 | `@libsql/client`（**採用確定**） | `better-sqlite3`（不採用） |
 | :--- | :--- | :--- |
-| **ローカル動作** | `file:./data/local.db` で完全ローカル動作（Docker・外部サービス不要） | ローカルファイルで完全動作 |
+| **ローカル動作** | `file:./data/app.db` で完全ローカル動作（Docker・外部サービス不要） | ローカルファイルで完全動作 |
 | **3人全員の `pnpm install` 安定性（Windows 含む）** | **◎ 高い**（ビルド済みバイナリ配布で C++ ビルドツール／`node-gyp` 不要） | **△ 環境依存リスクあり**（Node バージョンがプリビルドと合わない場合、Windows で Visual Studio Build Tools が必要になり失敗することがある） |
 | **API 形式** | 非同期（`async/await`）。将来別 DB へ移す際も違和感なし | 同期（極めて高速だが、一部メソッドが同期 API） |
 | **Nuxt 4 / Nitro・Drizzle 相性** | 公式サポート（`drizzle-orm/libsql`） | 公式サポート（`drizzle-orm/better-sqlite3`） |
 
 > **採用理由**：3名（Windows 環境含む可能性あり）が `git pull && pnpm install && pnpm dev` でつまずかず確実に起動できることを最優先し、**`@libsql/client`（ローカル `file:` URL 運用）** を採用確定とします。
 
-### `nuxt.config.ts` 追記案
+### `pnpm-workspace.yaml` 設定（`pnpm 11` 対策）
+
+`pnpm 11` 以降では、セキュリティ仕様により依存パッケージのビルドスクリプト実行が既定で拒否され、`pnpm install` が `ERR_PNPM_IGNORED_BUILDS` で失敗します。そのため、Nuxt / Drizzle 環境でビルドが必要な `esbuild` と `protobufjs` を `pnpm-workspace.yaml` の `allowBuilds` で許可してリポジトリへコミットします。
+
+```yaml
+allowBuilds:
+  esbuild: true
+  protobufjs: true
+```
+
+### `data/.gitkeep` の配置（必須）
+
+Git は空ディレクトリを追跡しないため、`data/` フォルダが無い状態で初回に `pnpm db:push` を実行すると SQLite ファイルを開けず失敗します。**`data/.gitkeep` を必ずリポジトリに含め**、クローン直後から `data/` ディレクトリが存在する状態を保ちます。
+
+### `nuxt.config.ts` 設定
 
 ```ts
+// https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
   devtools: { enabled: true },
   runtimeConfig: {
-    // サーバー専用（public には絶対に入れない）
-    geminiApiKey: process.env.GEMINI_API_KEY ?? '',
-    geminiModel: process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite',
-    databaseUrl: process.env.DATABASE_URL ?? 'file:./data/local.db',
+    // サーバー専用（public には絶対に置かない）
+    // 実行時に NUXT_GEMINI_API_KEY / NUXT_GEMINI_MODEL / NUXT_DATABASE_URL で自動上書きされる
+    geminiApiKey: '',
+    geminiModel: 'gemini-3.5-flash-lite',
+    databaseUrl: 'file:./data/app.db',
   },
 })
 ```
 
-> ※ 上記の `process.env.GEMINI_API_KEY` 参照は `localhost` 開発（`pnpm dev`）前提の書き方です。将来本番ビルド（`pnpm build`）を配布する場合は、`NUXT_GEMINI_API_KEY` 等の Nuxt 標準命名で実行時に環境変数を注入する構成にします。
+> **⚠️ 重要（`process.env.*` を書かない理由）**：`runtimeConfig` に `process.env.*`（例：`process.env.NUXT_GEMINI_API_KEY`）を直接書くと、`pnpm build` 実行時の環境変数の値がビルド成果物（`.output/`）へ埋め込まれてしまいます。`runtimeConfig` には空文字または安全な非秘密の既定値のみを定義し、Nuxt 標準の `NUXT_` プレフィックス環境変数（`NUXT_GEMINI_API_KEY`, `NUXT_GEMINI_MODEL`, `NUXT_DATABASE_URL`）による実行時の自動上書きへ統一します。
 
-### `drizzle.config.ts` 新規作成案
+### `drizzle.config.ts` 設定
 
 ```ts
 import 'dotenv/config'
@@ -634,43 +665,48 @@ export default defineConfig({
   out: './drizzle',
   dialect: 'sqlite',
   dbCredentials: {
-    url: process.env.DATABASE_URL ?? 'file:./data/local.db',
+    url: process.env.NUXT_DATABASE_URL || 'file:./data/app.db',
   },
 })
 ```
 
-### `package.json` スクリプト追記案
+### `package.json` スクリプト
 
 ```json
 {
   "scripts": {
+    "typecheck": "nuxt typecheck",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio"
   }
 }
 ```
 
-実行時は `pnpm db:push`（スキーマ反映）、`pnpm db:studio`（DB 内容の確認 UI）を使用します。
+実行時は `pnpm typecheck`（TypeScript 型チェック）、`pnpm db:push`（スキーマ反映）、`pnpm db:studio`（DB 内容の確認 UI）を使用します。
 
-### `.env.example` 具体案
+### `.env.example` 設定
 
 ```dotenv
 # Gemini API キー（Google AI Studio で発行。実値は .env に記載し、絶対にコミットしない）
-GEMINI_API_KEY=your-gemini-api-key-here
+NUXT_GEMINI_API_KEY=
 
-# 使用する Gemini モデル（通常翻訳の既定・採用確定：gemini-3.5-flash-lite / 高精度・画像解析向け：gemini-3.8-flash）
-GEMINI_MODEL=gemini-3.5-flash-lite
+# 使用する Gemini モデル（既定：gemini-3.5-flash-lite）
+NUXT_GEMINI_MODEL=gemini-3.5-flash-lite
 
-# ローカル SQLite ファイルパス
-DATABASE_URL=file:./data/local.db
+# ローカル SQLite ファイルパス（Nuxt runtimeConfig と Drizzle Kit で共通参照）
+NUXT_DATABASE_URL=file:./data/app.db
 ```
 
-### `.gitignore` 追記案（PR #16 既存 `.gitignore` への差分）
+### `.gitignore` 追記（PR #16 既存 `.gitignore` への差分）
 
-PR #16 の `.gitignore` には `.env` / `.env.*` / `!.env.example` は既に含まれています。SQLite のローカル DB ファイル群のみ以下を追記します。
+PR #16 の `.gitignore` には `.env` / `.env.*` / `!.env.example` は既に含まれています。SQLite のローカル DB ファイル群を除外しつつ `data/.gitkeep` を残すため、以下を設定します。
 
 ```gitignore
 # SQLite ローカルDB（各開発者の手元データのためコミットしない）
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
 *.db
 *.db-wal
 *.db-shm
@@ -682,6 +718,16 @@ PR #16 の `.gitignore` には `.env` / `.env.*` / `!.env.example` は既に含�
 *.sqlite-journal
 !data/.gitkeep
 ```
+
+### `README.md` へのセットアップ手順の記載
+
+チーム全員が同じ手順で環境構築できるよう、ルート `README.md` に以下の初回セットアップ手順とよく使うコマンドを記載して運用します（PR #16 にて反映済み）。
+
+1. 前提環境（Node.js 推奨 v22 以上、`pnpm` の導入）
+2. `pnpm install`（依存パッケージのインストール）
+3. `.env.example` をコピーして `.env` を作成し、`NUXT_GEMINI_API_KEY` を設定
+4. `pnpm db:push`（`data/app.db` へローカル DB スキーマを反映）
+5. `pnpm dev`（開発サーバー起動）およびよく使うコマンド一覧（`pnpm typecheck`, `pnpm db:studio`, `pnpm build` 等）
 
 ---
 
@@ -699,6 +745,7 @@ PR を出す前・レビュー時に以下を確認します。
 - [ ] `server/api/` に DB クエリ（Drizzle）や AI SDK（`@google/genai`）を直接書いていないか
 - [ ] `server/services/` が `H3Event` に依存せず、`repositories/` / `providers/` 経由で外部とやり取りしているか
 - [ ] エラー返却が `createError` に統一されており、`statusMessage`（英語 ASCII）と `message`（ユーザー向け日本語）が正しく分かれているか
+- [ ] `nuxt.config.ts` の `runtimeConfig` に `process.env.*` を直書きしていないか（ビルド成果物 `.output/` への秘密鍵埋め込み防止）
 - [ ] 外部 API エラー詳細・スタックトレース・API キーがレスポンスに漏れていないか
 - [ ] AI 呼び出しが現行 SDK（`@google/genai`）のみを使っており、旧 SDK（`@google/generative-ai`）や禁止パラメータ（`temperature` 等）が混ざっていないか
 - [ ] ユーザー入力とシステム指示が分離されているか（プロンプトインジェクション対策）
@@ -706,3 +753,4 @@ PR を出す前・レビュー時に以下を確認します。
 ### FE 側（蒲山・最終レビュー観点）
 - [ ] `#shared/schemas/...` の型や定数（対応言語・文字数上限など）を参照し、BE との仕様ズレがないか
 - [ ] `$fetch` のエラー表示が `e?.data?.message || e?.data?.statusMessage || 'デフォルト文言'` になっており、ユーザーに分かりやすい表示になるか
+- [ ] AI の返答（翻訳結果・抽出結果など）を `v-html` で表示していないか（XSS 対策として通常のテキスト補間を使う）
